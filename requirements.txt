@@ -1,0 +1,13 @@
+# 核心依赖（image / shot / dim 路线）
+numpy>=1.24
+opencv-python>=4.8
+pillow>=10.0
+scipy>=1.10          # rectify.py 拉正透视（可选）
+
+# CAD 矢量路线（cad 路线，DXF / 矢量 PDF）
+pymupdf>=1.23        # 读矢量 PDF
+ezdxf>=1.1           # 读 DXF
+
+# DWG 转换（非 Python 依赖，二选一）
+# brew install libredwg        # 提供 dwg2dxf 命令行
+# 或安装 ODA File Converter（免费 GUI/CLI 工具）
