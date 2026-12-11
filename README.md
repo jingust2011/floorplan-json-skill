@@ -33,6 +33,21 @@ cd ~/Doubao/skills/floorplan-recognizer && python3 scripts/selftest.py
 
 装好后在对话里丢一张户型图 + 一句「识别这个户型」即可。
 
+### 国内网络
+
+GitHub 网页在国内偶发打不开（git 协议走 HTTPS 常超时），但**文件直链是通的**（5MB 约 5 秒）。
+装不上就用直链下载压缩包，解压后放进 Agent 的 skills 目录，效果与 clone 完全一样：
+
+```
+https://github.com/jingust2011/floorplan-json-skill/archive/refs/heads/main.zip
+```
+
+### 装到别的 Agent
+
+任何支持 `SKILL.md` 目录的 Agent 都能用：把整个 `floorplan-recognizer/` 文件夹放进它的 skills 目录即可
+（豆包：`~/Doubao/skills/`；Claude Code：`~/.claude/skills/`）。Agent 只要读到 `SKILL.md` 就知道怎么干活，
+不需要额外注册。
+
 ## 用法
 
 ```bash
