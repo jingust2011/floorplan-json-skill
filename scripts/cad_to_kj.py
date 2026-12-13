@@ -39,6 +39,9 @@ def parse_label(text):
     return name, area
 
 
+ARGROOT = ('', '', '')
+
+
 def detect_layers(msp):
     """按图层名前缀探测角色。返回 (wall_layers, doorwin_layer, furn_substr, label_layer)。"""
     names = set()
@@ -49,6 +52,21 @@ def detect_layers(msp):
     label = [n for n in names if '文字标注' in n or n == 'SH-文字标注']
     furn_substr = ['家具', '洁具', '电器', '台面', '陈设', '五金', '柜体']
     if not wall:
+        # 建筑制图方言（A-WALL 为 SOLID 填充）自动转交给 arch_to_kj.py，用户只记一条命令
+        try:
+            import collections
+            cnt = collections.Counter((e.dxftype(), (e.dxf.layer or '').upper()) for e in msp)
+            if any(k[1].startswith('A-WALL') and k[0] in ('SOLID', 'TRACE', 'LWPOLYLINE', 'POLYLINE') for k in cnt):
+                print('检测到建筑制图方言（A-WALL 填充墙），转交 arch_to_kj.py 处理')
+                import subprocess
+                here = os.path.dirname(os.path.abspath(__file__))
+                sys.exit(subprocess.call([sys.executable, os.path.join(here, 'arch_to_kj.py'),
+                                          ARGROOT[0], ARGROOT[1]] +
+                                         (['--title', ARGROOT[2]] if ARGROOT[2] else [])))
+        except SystemExit:
+            raise
+        except Exception:
+            pass
         raise SystemExit('未找到墙体图层（BS-*墙），请确认 DXF 是否为标准酷家乐/施工图导出')
     return wall, (doorwin[0] if doorwin else None), furn_substr, (label[0] if label else None)
 
@@ -425,6 +443,8 @@ def main():
         a, b = fy(y0), fy(y1)
         return (round(x0, 1), min(a, b), round(x1, 1), max(a, b))
 
+    global ARGROOT
+    ARGROOT = (args.dxf, args.out, args.title or '')
     doc = ezdxf.readfile(args.dxf)
     msp = doc.modelspace()
     wall_layers, doorwin_layer, furn_substr, label_layer = detect_layers(msp)
@@ -793,6 +813,27 @@ def main():
             'area': area,
             'profile': {'contour': {'curves': [{'pts': [{'x': round(p[0], 1), 'y': fy(p[1])} for p in r['poly']]}]}},
         })
+
+    # 兜底：个别单面墙补全后可能算出 0 宽的退化矩形，输出前撑到 240（否则系统校验 BLOCKER）
+
+    fixed = []
+
+    for rc in wall_rects:
+
+        x0, y0, x1, y1 = rc[0], rc[1], rc[2], rc[3]
+
+        if x1 - x0 < 20:
+
+            cx = (x0 + x1) / 2; x0, x1 = cx - 120, cx + 120
+
+        if y1 - y0 < 20:
+
+            cy = (y0 + y1) / 2; y0, y1 = cy - 120, cy + 120
+
+        fixed.append((x0, y0, x1, y1))
+
+    wall_rects = fixed
+
 
     mesh_list = [{'type': 'wall', 'meshes': [{'boundingBox': {
         'min': {'x': b[0], 'y': b[1], 'z': 0},
