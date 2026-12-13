@@ -1,122 +1,57 @@
-# 户型识别技能 · floorplan-recognizer
+# floorplan-json-skill · CAD 户型 → 3droom 可导入 JSON
 
-丢一张户型平面图进来，产出可直接建 3D 的户型 JSON：**墙、房间、门窗、家具**，坐标是真实毫米。
+把一个装进 Agent 就能用的技能：给它一张 CAD/DXF 户型图，它输出一份 `.kj.json`，直接拖进
+[开物有间 3droom](https://www.workerx.cn/3Droom/) 第 1 步就能生成户型。
 
-适配位图（营销效果图、售楼处户型图、CAD 截图、扫描件）与矢量图（DXF / DWG / 矢量 PDF）。
-产出的结构文件可直接导入 [开物有间 3droom](https://www.workerx.cn) 后台，家具按原图位置摆放。
-
-## 它解决什么问题
-
-市面上大多数"户型识别"卡在两件事上：
-
-1. **效果图/渲染图识别不了**——纯 CV 管线假设"白底黑线+厚墙+轴线"，营销图一进来就崩；
-2. **只出墙和房间，没有家具**——3D 里只能靠规则猜家具位置，一看就假。
-
-这个技能把路线倒过来：**读图（多模态）负责理解，脚本负责几何**。
-读图结果写进一份 `plan.json`（房间多边形 + 门窗线段 + 家具中心点），
-`from_plan.py` 把它编译成严格几何：坐标吸附共边、按两侧房间判内外墙、转角闭合、
-门窗按墙切洞、家具夹进房间、面积鞋带公式复算、外轮廓归零。
-
-## 安装
-
-```bash
-# 1) 下载本仓库，整个文件夹放到 skills 目录
-git clone https://github.com/jingust2011/floorplan-json-skill.git
-cp -R floorplan-json-skill ~/Doubao/skills/floorplan-recognizer
-
-# 2) 装依赖（位图路线只需 numpy/opencv/pillow；DXF 路线另需 ezdxf）
-pip3 install -r floorplan-json-skill/requirements.txt
-
-# 3) 自检
-cd ~/Doubao/skills/floorplan-recognizer && python3 scripts/selftest.py
-```
-
-装好后在对话里丢一张户型图 + 一句「识别这个户型」即可。
-
-### 国内网络
-
-GitHub 网页在国内偶发打不开（git 协议走 HTTPS 常超时），但**文件直链是通的**（5MB 约 5 秒）。
-装不上就用直链下载压缩包，解压后放进 Agent 的 skills 目录，效果与 clone 完全一样：
-
-```
-https://github.com/jingust2011/floorplan-json-skill/archive/refs/heads/main.zip
-```
-
-### 装到别的 Agent
-
-任何支持 `SKILL.md` 目录的 Agent 都能用：把整个 `floorplan-recognizer/` 文件夹放进它的 skills 目录即可
-（豆包：`~/Doubao/skills/`；Claude Code：`~/.claude/skills/`）。Agent 只要读到 `SKILL.md` 就知道怎么干活，
-不需要额外注册。
+**全程程序，不靠大模型看图**：房间面域是栅格化 + 闭运算，墙是双线配对，门窗是图块 + 墙带缺口，
+家具是图块几何分类。大模型只负责判断图层语义（哪层是墙、哪层是门窗），坐标一律来自脚本。
 
 ## 用法
 
 ```bash
-S=<技能目录>/scripts
-
-# ① 量轴线：把图上长墙的像素坐标列出来，并出一张带编号的标注图
-python3 $S/gridscan.py 平面图.png -o grid.png
-
-# ② 读图写成 plan.json（分格草表 → 房间多边形 / 门窗线段 / 家具中心点）
-
-# ③ 编译成三份产物
-python3 $S/from_plan.py plan.json -o ./fp_out
+pip install ezdxf opencv-python-headless numpy
+python scripts/cad_to_kj.py 图纸.dxf 输出.kj.json --title "170平现代四房"
+python scripts/merge_furniture.py 输出.kj.json --furniture 家具.json
+python scripts/validate_kj.py 输出.kj.json
 ```
 
-产物：
+DWG 先转 DXF（`--no-flip-y` 用于已经被其他工具翻转过 Y 轴的图纸）。阳台这类没有门图块的开放口，
+用 `--balcony-sep "x1,y1,x2,y2"` 补一条虚拟分隔线（坐标用图纸原值）。
 
-| 文件 | 用途 |
-|---|---|
-| `户型结构.json` | housespec/1 通用契约：walls / rooms / openings / furniture |
-| `<名字>.kj.json` | 与酷家乐导出同构，**直接拖进 3droom 后台第 1 步**，含家具 |
-| `核对图.png` | 墙/房间/门窗/家具画在同一张图上，给客户确认 |
+## 输出内容
 
-矢量输入（毫米级，优先）：
+`d.roomInfoList` 房间面域（多边形 + 面积）、`d.elementMeshInfoList` 墙段矩形、
+`d.holeInfoList` 门窗洞、`furniture` 家具、`meta.title` 交付名称（导入系统时自动填标题）。
 
-```bash
-python3 $S/recognize.py 图纸.dxf -o ./fp_out     # DXF / 矢量 PDF
-python3 $S/recognize.py 图纸.dwg -o ./fp_out     # DWG 自动转 DXF（内置 macOS arm64 LibreDWG）
-python3 $S/pipeline.py 平面图.png --size 14000 12000 -o ./fp_out   # 全自动位图管线
-```
+## 这一版修了什么（V1.1）
 
-## 实测（4 张真实户型图）
+识别端的问题会让平面出现「窗凸到墙外」「门口两层」「墙角断点」，根因和修法：
 
-| 图 | 图种 | 房间 | 墙 | 门窗 | 家具 | 净面积 | 得房率 |
-|---|---|---|---|---|---|---|---|
-| A 95㎡ | 米色营销渲染图 | 11 | 27 | 18 | 28 | 118.9㎡ | 75% |
-| B 10.94×9.60m | 黑白 CAD | 6 | 11 | 15 | 13 | 91.9㎡ | 93% |
-| C 118㎡ | 灰阶高修渲染稿 | 15 | 25 | 16 | 31 | 215.5㎡ | 93% |
-| D 6400×8500 | 详细 CAD 复式二层 | 8 | 11 | 18 | 20 | 54.4㎡ | 90% |
+1. **洞口终校**：CAD 门窗图块位置不可靠（本套 22 个洞里 19 个洞心不在任何墙带上）。
+   现在正交洞吸到最近墙带中心并按墙带长度裁切，斜洞投影到「房间斜边 + 外移半墙厚」的斜墙带，
+   离墙带 >600mm 的洞丢弃，同向且重合的洞去重（重复画的门窗就是「两层门」）。
+2. **单面墙按 240 补、朝房间外侧**：外墙只画一条面线时配不成墙段，用 ±200mm 探房间定方向，
+   朝没有房间的一侧长 240 厚，不能长进房间（长进房间窗就露在墙外）。
+3. **墙段收尾**：互相垂直、端头差 ≤140mm 的两段接齐；长度 <500mm 且整段落在洞里的短墙墩删掉。
+4. **斜墙**：墙厚按像素/比例换算（不是带边距的坐标），盒体整体外移半墙厚，端头才接得上正交墙。
+5. **补墙不盖窗**：前端沿房间边补外墙时跳过「已有洞」的区间，并且只朝没有房间的一侧长。
 
-四张图的读图样例在 `assets/examples/plan_{A,B,C,D}.json`，对应核对图 `example-*-check.png`。
+170㎡ 四房实测：10 个空间、75 段墙、18 个门窗洞，主卧 24.19㎡ 与图纸标注一致，
+八角飘窗三条斜边 135.4°/46.2°/43.2° 与图纸吻合。
 
-## 准确率边界
+## 支持范围
 
-- **比例**：有尺寸链的按尺寸链算（±1~2%）；只标总面积的按面积反推（±3~5%）；什么都没有的是估算，必须声明；
-- **墙厚**：外墙 240 / 内墙 120 默认，图上标了以图为准；承重墙按厚度启发式，不作结构依据；
-- **家具**：类别与位置来自图，尺寸取标准件（49 件模型库，±100mm）；虚线、被文字压住的会漏，宁可漏不编；
-- **房间名**：图上没写名时按家具与面积推断。
+- ✅ 酷家乐 / 施工图方言：`BS-*` 墙线（双线）、`DS-门窗` 图块、`SH-` 文字标注、`DS-` 家具图块。
+- ⛔ 建筑制图方言（`A-WALL` 为 SOLID 填充、`A-GLAZ` 窗线、`A-DOOR` 门弧）尚未支持，
+  遇到会直接报「未找到墙体图层」。SOLID 墙可直接栅格化，接入待做。
 
 ## 目录
 
 ```
-scripts/
-  from_plan.py      主路线：plan.json → 户型结构 + kj.json + 核对图
-  gridscan.py       量轴线、出带编号标注图
-  pipeline.py       全自动位图管线（算法路线）
-  recognize.py      统一入口（自动路由、DWG 转 DXF、依赖自动装）
-  survey_walls.py   像素实测：墙轴线/厚度/洞口
-  furniture_lib.py  家具符号识别（算法路线）
-  dwg2dxf.py        DWG 转换
-  fp_recognize/     识别引擎本体
-models/furniture-catalog.json   49 件通用家具模型库
-references/         读图手册、3droom/酷家乐契约、家具、建筑规则、精度实测
-assets/examples/    四张真实图的读图样例 + 核对图 + 测试 DXF
+SKILL.md                 技能说明（Agent 读这份）
+scripts/cad_to_kj.py     主脚本：DXF → kj.json
+scripts/merge_furniture.py  家具合并（含 Y 翻转同步）
+scripts/validate_kj.py   自洽校验：面积核对、墙/洞/家具合法性
+references/cad-semantics.md  图层与几何规则、异形空间处理
+references/kj-format.md      输出 JSON 字段说明
 ```
-
-## 第三方
-
-`scripts/bin/` 内的 LibreDWG（GPLv3+）二进制用于 DWG → DXF 转换，经子进程调用，不修改、不静态链接。
-
-## 许可
-
-脚本与文档：MIT。`scripts/bin/lib/libredwg.0.dylib`：GPLv3+（LibreDWG）。
