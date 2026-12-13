@@ -41,15 +41,32 @@ DWG 先转 DXF（`--no-flip-y` 用于已经被其他工具翻转过 Y 轴的图�
 
 ## 支持范围
 
-- ✅ 酷家乐 / 施工图方言：`BS-*` 墙线（双线）、`DS-门窗` 图块、`SH-` 文字标注、`DS-` 家具图块。
-- ⛔ 建筑制图方言（`A-WALL` 为 SOLID 填充、`A-GLAZ` 窗线、`A-DOOR` 门弧）尚未支持，
-  遇到会直接报「未找到墙体图层」。SOLID 墙可直接栅格化，接入待做。
+- ✅ 酷家乐 / 施工图方言：`BS-*` 墙线（双线）、`DS-门窗` 图块、`SH-` 文字标注、`DS-` 家具图块 → `scripts/cad_to_kj.py`
+- ✅ 建筑制图方言：`A-WALL` / `A-WALL-NEW` 的 SOLID 填充墙、`A-GLAZ` 窗线、`A-DOOR` 门弧、`A-ROOM` 文字 → `scripts/arch_to_kj.py`
+  （`cad_to_kj.py` 探测到没有 `BS-*墙` 但存在 A-WALL 填充块时会自动转交，命令不用改）
+
+## 第二套方言（V1.2 · 青荷苑 A1）
+
+`arch_to_kj.py` 的关键差异与坑：
+
+- **墙 = SOLID 顶点取 bbox**，墙厚天然准确（100/200/240 各不相同），不用双线配对。
+- **门窗 = 墙带缺口**，不是图块：同向墙段聚簇后取间隙，用 `near_entity` 判 A-DOOR（门）/ A-GLAZ（窗）。
+- **必须先补封口线再洪水填充**，并把 A-GLAZ 窗线画进栅格，否则房间从入户门/阳台玻璃漏到室外
+  （症状：先出 0 房间，再出「6 房间缺阳台」）。
+- **房间边界必须曼哈顿化**：`approxPolyDP` 会把 100mm 台阶压成斜边，3D 端就画成一块斜板。
+- **剔除图纸外的墙体图例**：有图纸在平面外 3m 处放 A-WALL 小样，不裁掉 3D 里会飘一块孤墙。
+- **R12 编码**：A-ROOM 文字带孤立代理字符，要还原字节再试 utf-8/gbk/big5。
+
+青荷苑 A1 实测：7 个空间（阳台 2.90 / 儿童房 13.60 / 主卧 13.13 / 客卫 2.93 / 玄关走道 3.96 /
+客餐厅 9.34 / 厨房 5.06，与图纸标注 2.9/13.1/13.1/3.0/4.0/9.3/5.1 逐间对齐）、27 段墙、12 个门窗洞，
+`validate_kj.py` 结果「通过」。
 
 ## 目录
 
 ```
 SKILL.md                 技能说明（Agent 读这份）
-scripts/cad_to_kj.py     主脚本：DXF → kj.json
+scripts/cad_to_kj.py     主脚本（酷家乐/施工图方言）：DXF → kj.json
+scripts/arch_to_kj.py    主脚本（建筑制图 A-WALL 方言）：DXF → kj.json
 scripts/merge_furniture.py  家具合并（含 Y 翻转同步）
 scripts/validate_kj.py   自洽校验：面积核对、墙/洞/家具合法性
 references/cad-semantics.md  图层与几何规则、异形空间处理
