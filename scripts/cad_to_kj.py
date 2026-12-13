@@ -421,6 +421,8 @@ def main():
     ap.add_argument('dxf')
     ap.add_argument('out')
     ap.add_argument('--title', default=None, help='交付名称，写 meta.title（导入系统自动填标题）')
+    ap.add_argument('--no-auto-seal', action='store_true',
+                    help='关闭自动封口（墙带上没有门窗图块的洞口默认会自动封口，否则洪水填充串房）')
     ap.add_argument('--floor-height', type=float, default=2900, help='墙 z 顶标记值(默认2900，仅作真墙标记，实际层高由系统填写)')
     ap.add_argument('--margin', type=float, default=2000)
     ap.add_argument('--grid', type=float, default=10, help='栅格 mm/px')
@@ -494,13 +496,7 @@ def main():
 
     labels = collect_labels(msp, label_layer)
 
-    # 栅格化墙线 + 门窗洞口
-    img = np.zeros((H, W), np.uint8)
-    def draw(p1, p2):
-        cv2.line(img, to_px(*p1), to_px(*p2), 255, 1)
-    for (x1, y1, x2, y2) in lines:
-        draw((x1, y1), (x2, y2))
-
+    # 栅格化墙线 + 门窗洞口（两遍：先不补封口，若房间明显少于标注再补）
     openings = collect_openings(msp, doc, doorwin_layer, (minx + M, miny + M, maxx - M, maxy - M))
 
     def snap_to_wall(cx, cy, ang):
@@ -528,21 +524,96 @@ def main():
     for info in openings:
         # 门窗洞口都要落在墙带上：洞口跑偏会让洪水填充钻进墙厚缺口，房间边缘出现 120mm 台阶
         info['cx'], info['cy'] = snap_to_wall(info['cx'], info['cy'], info['ang'])
-        ux, uy = math.cos(math.radians(info['ang'])), math.sin(math.radians(info['ang']))
-        half = info['width'] / 2 + 100
-        draw((info['cx'] - ux * half, info['cy'] - uy * half), (info['cx'] + ux * half, info['cy'] + uy * half))
-    if args.balcony_sep:
-        x1, y1, x2, y2 = [float(v) for v in args.balcony_sep.split(',')]
-        draw((x1, y1), (x2, y2))
 
-    r = args.close_r
-    k = cv2.getStructuringElement(cv2.MORPH_RECT, (2 * r + 1, 2 * r + 1))
-    closed = cv2.morphologyEx(img, cv2.MORPH_CLOSE, k)
-    inv = 255 - closed
-    flood = inv.copy()
-    mask = np.zeros((H + 2, W + 2), np.uint8)
-    cv2.floodFill(flood, mask, (0, 0), 0)
-    num, lab, stats, cent = cv2.connectedComponentsWithStats(flood, 8)
+    def build_mask(use_seal):
+        im = np.zeros((H, W), np.uint8)
+        def dr(p1, p2):
+            cv2.line(im, to_px(*p1), to_px(*p2), 255, 1)
+        for (x1, y1, x2, y2) in lines:
+            dr((x1, y1), (x2, y2))
+        for info in openings:
+            ux, uy = math.cos(math.radians(info['ang'])), math.sin(math.radians(info['ang']))
+            half = info['width'] / 2 + 100
+            dr((info['cx'] - ux * half, info['cy'] - uy * half),
+               (info['cx'] + ux * half, info['cy'] + uy * half))
+        if args.balcony_sep:
+            bx1, by1, bx2, by2 = [float(v) for v in args.balcony_sep.split(',')]
+            dr((bx1, by1), (bx2, by2))
+
+        # ---- 自动封口 ----
+        # 有的图纸只给墙体双线，门洞、推拉门、开放口没有任何图块（144㎡ 三居只有 3 个 DOOR），
+        # 洪水填充会顺着这些洞串成一个大房间。墙带上 120~2800 的空档补一条封口线，
+        # 宽度 >2.8m 的只在外轮廓上封（店面橱窗），随后按「两侧是否都有房间」判成门或窗。
+        gaps = []
+        if use_seal:
+            band = {}
+            for (x0, y0, x1, y1) in wall_pairs:
+                if (x1 - x0) >= (y1 - y0):
+                    fx, lo, hi, th, ori = (y0 + y1) / 2, x0, x1, y1 - y0, 0
+                else:
+                    fx, lo, hi, th, ori = (x0 + x1) / 2, y0, y1, x1 - x0, 1
+                band.setdefault((ori, round(fx / 40)), []).append((lo, hi, fx, th))
+            obs = []
+            for info in openings:
+                ux, uy = math.cos(math.radians(info['ang'])), math.sin(math.radians(info['ang']))
+                hw = info['width'] / 2
+                p1 = (info['cx'] - ux * hw, info['cy'] - uy * hw)
+                p2 = (info['cx'] + ux * hw, info['cy'] + uy * hw)
+                obs.append((min(p1[0], p2[0]) - 80, min(p1[1], p2[1]) - 80,
+                            max(p1[0], p2[0]) + 80, max(p1[1], p2[1]) + 80))
+            for (ori, _k), segs in band.items():
+                segs.sort()
+                for a, b in zip(segs, segs[1:]):
+                    lo, hi = a[1], b[0]
+                    gap = hi - lo
+                    if gap < 120:
+                        continue
+                    fx, th = a[2], max(a[3], b[3], 100)
+                    if gap > 2800:
+                        if ori == 0:
+                            on_edge = abs(fx - miny) < 500 or abs(fx - maxy) < 500
+                        else:
+                            on_edge = abs(fx - minx) < 500 or abs(fx - maxx) < 500
+                        if not on_edge:
+                            continue
+                    if ori == 0:
+                        rx = (lo, fx - th / 2, hi, fx + th / 2)
+                    else:
+                        rx = (fx - th / 2, lo, fx + th / 2, hi)
+                    if any(rx[0] < o[2] and o[0] < rx[2] and rx[1] < o[3] and o[1] < rx[3] for o in obs):
+                        continue                     # 这个缺口已经有门窗图块
+                    gaps.append(dict(cx=(lo + hi) / 2 if ori == 0 else fx,
+                                     cy=fx if ori == 0 else (lo + hi) / 2,
+                                     ang=0 if ori == 0 else 90, width=gap, th=th,
+                                     full=gap > 2800))
+                    if ori == 0:
+                        dr((lo, fx), (hi, fx))
+                    else:
+                        dr((fx, lo), (fx, hi))
+
+        r = args.close_r
+        k = cv2.getStructuringElement(cv2.MORPH_RECT, (2 * r + 1, 2 * r + 1))
+        closed = cv2.morphologyEx(im, cv2.MORPH_CLOSE, k)
+        flood = (255 - closed).copy()
+        mask = np.zeros((H + 2, W + 2), np.uint8)
+        cv2.floodFill(flood, mask, (0, 0), 0)
+        n_, l_, st_, _c = cv2.connectedComponentsWithStats(flood, 8)
+        return n_, l_, st_, gaps
+
+    def label_room(lab_, stats_, x, y):
+        px_, py_ = to_px(x, y)
+        if not (0 <= py_ < H and 0 <= px_ < W):
+            return 0
+        v = lab_[py_, px_]
+        return v if (v > 0 and stats_[v, cv2.CC_STAT_AREA] * G * G / 1e6 >= 1.0) else 0
+
+    num, lab, stats, auto_gaps = build_mask(False)
+    if labels and not args.no_auto_seal:
+        # 判据不是「标注能否落到房间上」（串成一个大房间时全都能落到），而是「落到几个不同的房间」
+        distinct = {label_room(lab, stats, l[1], l[2]) for l in labels} - {0}
+        if len(distinct) < 0.75 * len(labels):
+            num, lab, stats, auto_gaps = build_mask(True)
+            print(f'房间被串联（{len(labels)} 个标注只落在 {len(distinct)} 个房间上），启用自动封口重算')
 
     def room_at(x, y):
         px_, py_ = to_px(x, y)
@@ -765,12 +836,29 @@ def main():
             out.append((x0, y0, x1, y1))
         return out
 
+    # 自动封口的空档：两侧都有房间 → 门；只有一侧有房间 → 外墙洞口，按窗处理
+    for g in auto_gaps:
+        ux, uy = math.cos(math.radians(g['ang'])), math.sin(math.radians(g['ang']))
+        vx, vy = -uy, ux
+        off = g['th'] / 2 + 60
+        pa = room_at(g['cx'] + vx * off, g['cy'] + vy * off)
+        pb = room_at(g['cx'] - vx * off, g['cy'] - vy * off)
+        if not pa and not pb:
+            continue
+        nm = 'GAP'
+        if pa != pb:
+            nm = 'WINDOW_FULL' if g.get('full') else 'WINDOW_GAP'
+        openings.append(dict(cx=g['cx'], cy=g['cy'], ang=g['ang'], width=g['width'],
+                             name=nm, bw=g['width'], bh=g['th']))
+
     # 门窗洞
     holes = []
     for info in openings:
         cx, cy, ang, width = info['cx'], info['cy'], info['ang'], info['width']
         is_win = 'WINDOW' in (info['name'] or '')
-        if is_win:
+        if 'FULL' in (info['name'] or ''):
+            z0, z1 = 0, 2400          # 店面橱窗/整面落地玻璃
+        elif is_win:
             z0, z1 = 900, 2400
         elif width > 1400 and info['bw'] / max(info['bh'], 1) > 3:
             z0, z1 = 0, 2400
