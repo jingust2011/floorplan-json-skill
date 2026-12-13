@@ -719,12 +719,33 @@ def main():
                 L = math.hypot(ex, ey)
                 if L < 200 or abs(ex) < 2 or abs(ey) < 2:
                     continue
+                # 只收真正的斜边（11°~79°）：轮廓吸附会留下 4~10° 的“伪斜边”，
+                # 窗一旦被吸到这种边上，输出就是一条几乎水平却带 5° 倾角的斜窗
+                if not (0.18 < abs(ey) / L < 0.98):
+                    continue
                 ux, uy = ex / L, ey / L
                 nx, ny = -uy, ux
                 if ((a[0] + b[0]) / 2 - ccx) * nx + ((a[1] + b[1]) / 2 - ccy) * ny < 0:
                     nx, ny = -nx, -ny
                 out.append((a[0], a[1], b[0], b[1], nx, ny, TH_STD / 2))
         return out
+
+    # 自动封口的空档并入 openings —— 必须放在「洞口终校」之前，
+    # 否则它们绕过了吸附/裁切/去重：144㎡ 就是这样出现「同一处两个窗」和「洞比墙段还长」，
+    # 3D 里表现为玻璃缺失、墙被打穿。
+    for g in auto_gaps:
+        ux, uy = math.cos(math.radians(g['ang'])), math.sin(math.radians(g['ang']))
+        vx, vy = -uy, ux
+        off = g['th'] / 2 + 60
+        pa = room_at(g['cx'] + vx * off, g['cy'] + vy * off)
+        pb = room_at(g['cx'] - vx * off, g['cy'] - vy * off)
+        if not pa and not pb:
+            continue                     # 两侧都没有房间：这是墙体本身的错位，不是洞口
+        nm = 'GAP'
+        if pa != pb:
+            nm = 'WINDOW_FULL' if g.get('full') else 'WINDOW_GAP'
+        openings.append(dict(cx=g['cx'], cy=g['cy'], ang=g['ang'], width=g['width'],
+                             name=nm, bw=g['width'], bh=g['th']))
 
     DB = diag_bands(rooms)
     kept = []
@@ -754,41 +775,79 @@ def main():
                 info['width'] = half * 2
                 kept.append(info)
                 continue
-        # 墙带按「固定坐标聚类」统计（洞口本身就在墙带的缺口里，单个墙矩形接不到洞口两端）
+        # 墙带按「固定坐标聚类」统计，且保留「分段」——
+        # 洞口宽度必须取墙带上那个缺口（两段墙之间的空档）的真实宽度。
+        # 只按图块宽度画，窗会比缺口更宽、吃掉两侧各 200 墙（144㎡ 顶部两扇窗就是这样），
+        # 平面上看着是「窗压在墙上」，3D 里玻璃与墙互相穿插。
         bh, bv = {}, {}
         for (x0, y0, x1, y1) in wall_rects:
             if (x1 - x0) > (y1 - y0):
                 fx, lo, hi, bag = (y0 + y1) / 2, x0, x1, bh
             else:
                 fx, lo, hi, bag = (x0 + x1) / 2, y0, y1, bv
-            k = round(fx / 40)
-            if k in bag:
-                bag[k] = (bag[k][0], min(bag[k][1], lo), max(bag[k][2], hi))
-            else:
-                bag[k] = (fx, lo, hi)
-        best = None            # (距离, 朝向, 墙带坐标, 区间起, 区间止)
-        for (fx, lo, hi) in bh.values():
-            dd = abs(fx - cy)
-            if dd <= 500 and lo - 150 <= cx <= hi + 150 and (best is None or dd < best[0]):
-                best = (dd, 'h', fx, lo, hi)
-        for (fx, lo, hi) in bv.values():
-            dd = abs(fx - cx)
-            if dd <= 500 and lo - 150 <= cy <= hi + 150 and (best is None or dd < best[0]):
-                best = (dd, 'v', fx, lo, hi)
-        if not best:
-            continue                                   # 离墙带太远：丢掉，别让窗凸出墙外
-        dd, ori, band, lo, hi = best
-        half = w / 2
+            bag.setdefault(round(fx / 40), [fx, []])[1].append((lo, hi))
+
+        def pick_gap(segs, c):
+            segs = sorted(segs)
+            m = []
+            for lo_, hi_ in segs:
+                if m and lo_ <= m[-1][1] + 30:
+                    m[-1] = (m[-1][0], max(m[-1][1], hi_))
+                else:
+                    m.append((lo_, hi_))
+            for A, B in zip(m, m[1:]):
+                if A[1] - 30 <= c <= B[0] + 30:
+                    return (A[1], B[0])
+            if m and (abs(c - m[0][0]) < 40 or abs(c - m[-1][1]) < 40):
+                return None                     # 落在墙段端头，不是缺口
+            return None
+
+        # 一档：洞口正好落在墙带缺口里 → 按缺口实际宽度铺满，窗严丝合缝嵌在墙中间
+        best = None            # (距离, 朝向, 墙带坐标, 缺口起, 缺口止)
+        # 二档（回退）：有些图纸门/窗是「画在一面连续墙上」的图块，墙带没有缺口，
+        # 这种不能丢（丢了就是整扇门消失），按图块自己的宽度在墙上挖洞
+        fallback = None        # (距离, 朝向, 墙带坐标, 所在段起, 所在段止)
+        for ori, bag, c, f in (('h', bh, cx, cy), ('v', bv, cy, cx)):
+            for (fx, segs) in bag.values():
+                dd = abs(fx - f)
+                if dd > 500:
+                    continue
+                g = pick_gap(segs, c)
+                if g is not None and g[1] - g[0] >= 300:
+                    if best is None or dd < best[0]:
+                        best = (dd, ori, fx, g[0], g[1])
+                    continue
+                for (a, b) in segs:                      # 洞里画在连续墙段上：找容纳它的那段墙
+                    if a - 30 <= c <= b + 30 and (b - a) >= w * 0.6:
+                        if fallback is None or dd < fallback[0]:
+                            fallback = (dd, ori, fx, a, b)
+                        break
+        if best:
+            dd, ori, band, gap0, gap1 = best
+        elif fallback:
+            dd, ori, band, a, b = fallback
+            gap0, gap1 = a, b
+            best = (dd, ori, band, a, b)
+        else:
+            continue                                   # 不在任何墙带上：丢掉，别让窗凸出墙外
+        dd, ori, band, gap0, gap1 = best
+        # 关键：图块 bbox 近似正方形会被误算成 45°，找不到斜墙要落回正交时
+        # 必须把 ang 归到 0/90，否则后面按 ang 算 p0/p1 会画成一条斜窗插在墙上
+        info['ang'] = 0.0 if ori == 'h' else 90.0
         c0 = cx if ori == 'h' else cy
-        a0, b0 = max(lo, c0 - half), min(hi, c0 + half)
-        if b0 - a0 < 300:
+        w2 = gap1 - gap0            # 直接铺满墙带缺口：留缝就是 3D 里那截「墙破了」
+        if fallback and best[1] == ori and (gap1 - gap0) > w * 1.05:
+            w2 = w                  # 回退档：缺口明显比图块宽很多，说明是连续墙上的图块，按图块宽度挖
+        if w2 < 300:
             continue
+        half = w2 / 2
+        a0 = min(max(c0 - half, gap0), gap1 - w2)
+        b0 = a0 + w2
         if ori == 'h':
             info['cx'], info['cy'] = (a0 + b0) / 2, band
-            info['width'] = b0 - a0
         else:
             info['cx'], info['cy'] = band, (a0 + b0) / 2
-            info['width'] = b0 - a0
+        info['width'] = w2
         kept.append(info)
     ded = []
     for info in kept:
@@ -836,21 +895,6 @@ def main():
             out.append((x0, y0, x1, y1))
         return out
 
-    # 自动封口的空档：两侧都有房间 → 门；只有一侧有房间 → 外墙洞口，按窗处理
-    for g in auto_gaps:
-        ux, uy = math.cos(math.radians(g['ang'])), math.sin(math.radians(g['ang']))
-        vx, vy = -uy, ux
-        off = g['th'] / 2 + 60
-        pa = room_at(g['cx'] + vx * off, g['cy'] + vy * off)
-        pb = room_at(g['cx'] - vx * off, g['cy'] - vy * off)
-        if not pa and not pb:
-            continue
-        nm = 'GAP'
-        if pa != pb:
-            nm = 'WINDOW_FULL' if g.get('full') else 'WINDOW_GAP'
-        openings.append(dict(cx=g['cx'], cy=g['cy'], ang=g['ang'], width=g['width'],
-                             name=nm, bw=g['width'], bh=g['th']))
-
     # 门窗洞
     holes = []
     for info in openings:
@@ -880,7 +924,42 @@ def main():
             holes.append(dict(x0=min(p1[0], p2[0]), y0=min(p1[1], p2[1]),
                               x1=max(p1[0], p2[0]), y1=max(p1[1], p2[1]), z0=z0, z1=z1, diag=0))
 
-    wall_rects = drop_fragments(join_walls(wall_rects), holes)
+    def seal_holes(rects, holes_, gap=450):
+        """洞口两端要是没有墙，3D 里的玻璃就悬空/不画（144㎡ 顶部两扇大窗就是这样）。
+        这里把洞口到最近同向墙段之间的空隙补成墙，窗就嵌在墙中间了。"""
+        out = [tuple(r) for r in rects]
+        for h in holes_:
+            if h['diag']:
+                continue
+            hx0, hy0, hx1, hy1 = h['x0'], h['y0'], h['x1'], h['y1']
+            horiz = (hx1 - hx0) >= (hy1 - hy0)
+            if horiz:
+                cy = (hy0 + hy1) / 2
+                for (wx0, wy0, wx1, wy1) in rects:
+                    if (wx1 - wx0) < (wy1 - wy0):
+                        continue
+                    if abs((wy0 + wy1) / 2 - cy) > 220:
+                        continue
+                    th = max(100.0, wy1 - wy0)
+                    if 0 <= hx0 - wx1 <= gap:
+                        out.append((wx1, cy - th / 2, hx0, cy + th / 2))
+                    if 0 <= wx0 - hx1 <= gap:
+                        out.append((hx1, cy - th / 2, wx0, cy + th / 2))
+            else:
+                cx = (hx0 + hx1) / 2
+                for (wx0, wy0, wx1, wy1) in rects:
+                    if (wy1 - wy0) < (wx1 - wx0):
+                        continue
+                    if abs((wx0 + wx1) / 2 - cx) > 220:
+                        continue
+                    th = max(100.0, wx1 - wx0)
+                    if 0 <= hy0 - wy1 <= gap:
+                        out.append((cx - th / 2, wy1, cx + th / 2, hy0))
+                    if 0 <= wy0 - hy1 <= gap:
+                        out.append((cx - th / 2, hy1, cx + th / 2, wy0))
+        return merge_rects(out, tol=20, gap=40)
+
+    wall_rects = seal_holes(drop_fragments(join_walls(wall_rects), holes), holes, gap=800)
 
     def shoelace(pts):
         a = 0
