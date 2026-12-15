@@ -1,5 +1,6 @@
 # 核心依赖（image / shot / dim 路线）
 numpy>=1.24
+shapely>=2.0
 opencv-python>=4.8
 pillow>=10.0
 scipy>=1.10          # rectify.py 拉正透视（可选）

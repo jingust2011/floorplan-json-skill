@@ -1,4 +1,42 @@
-# floorplan-json-skill · CAD 户型 → 3droom 可导入 JSON
+# floorplan-json-skill · 户型图/CAD → 3D Room 结构 JSON
+
+当前主技能为 **`floorplan-structure-json`**：把矢量 PDF / CAD 中间数据或已识别的 `white.json`
+转换成 [开物有间 3D Room](https://www.workerx.cn/3Droom/) 可导入的户型结构数据 JSON，同时输出明确标注
+「原图」「识别输出图」的对比 PNG 和校验结果。
+
+## V5 输出与用法
+
+```bash
+python3 scripts/recognize.py \
+  --project "/path/to/户型工程目录" \
+  --title "项目名称" \
+  --out-dir "./output"
+```
+
+也可以从已有中间数据单独导出：
+
+```bash
+python3 scripts/white_to_kj.py \
+  --white data/white.json \
+  --cad debug/cad_1F.json \
+  --title "项目名称" \
+  --out "output/项目.3droom.json"
+
+python3 scripts/make_compare.py \
+  --original plan.pdf \
+  --kj "output/项目.3droom.json" \
+  --cad debug/cad_1F.json \
+  --out "output/项目.原图-识别对比.png"
+
+python3 scripts/validate_kj.py "output/项目.3droom.json"
+```
+
+V5 已固化：房间/墙/门窗洞/玻璃/家具导出契约，床与柜的贴墙朝向，柜体进深缩放，电视柜、餐桌、地毯和
+`A-FLAT` 压平层沙发恢复规则。DXF/DWG 直读脚本保留在 `vendor/kj-cad/` 与下方历史流程中。
+
+---
+
+## 历史 CAD 直读流程
 
 把一个装进 Agent 就能用的技能：给它一张 CAD/DXF 户型图，它输出一份 `.kj.json`，直接拖进
 [开物有间 3droom](https://www.workerx.cn/3Droom/) 第 1 步就能生成户型。
