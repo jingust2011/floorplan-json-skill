@@ -423,6 +423,84 @@ def add_opening_carriers(wall_meshes, holes, coverage_threshold=0.72):
     return wall_meshes + carriers, len(carriers)
 
 
+def close_wall_junctions(meshes, end_gap_mm=200.0, side_gap_mm=180.0, overlap_mm=12.0):
+    """闭合墙盒之间的毫米级端部施工缝。
+
+    轻微斜墙/飘窗折线被轴对齐 bbox 简化后，转角和墙垛可能相差几厘米到十几厘米。
+    门窗洞口通常远大于该阈值，因此只搭接小间距端部；真正的门洞、窗洞仍由 holeInfoList 切割。
+    """
+    rects = []
+    for idx, m in enumerate(meshes):
+        bb = m.get('boundingBox') or {}
+        mn, mx = bb.get('min') or {}, bb.get('max') or {}
+        try:
+            x0, y0 = float(mn['x']), float(mn['y'])
+            x1, y1 = float(mx['x']), float(mx['y'])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if x1 <= x0 or y1 <= y0:
+            continue
+        horiz = (x1 - x0) >= (y1 - y0)
+        rects.append({
+            'idx': idx, 'h': horiz,
+            'a0': x0 if horiz else y0, 'a1': x1 if horiz else y1,
+            'c0': y0 if horiz else x0, 'c1': y1 if horiz else x1,
+        })
+
+    def gap(a0, a1, b0, b1):
+        if a1 < b0:
+            return b0 - a1
+        if b1 < a0:
+            return a0 - b1
+        return 0.0
+
+    repaired = 0
+    for _pass in range(2):
+        for w in rects:
+            for at_end in (0, 1):
+                edge = w['a0'] if at_end == 0 else w['a1']
+                target = None
+                for q in rects:
+                    if q['idx'] == w['idx']:
+                        continue
+                    q_c0 = q['c0'] if q['h'] == w['h'] else q['a0']
+                    q_c1 = q['c1'] if q['h'] == w['h'] else q['a1']
+                    if gap(w['c0'], w['c1'], q_c0, q_c1) > side_gap_mm:
+                        continue
+                    q_a0 = q['a0'] if q['h'] == w['h'] else q['c0']
+                    q_a1 = q['a1'] if q['h'] == w['h'] else q['c1']
+                    if at_end == 0:
+                        if q_a1 >= edge - overlap_mm or edge - q_a1 > end_gap_mm:
+                            continue
+                        value = q_a1 - overlap_mm
+                        target = value if target is None else min(target, value)
+                    else:
+                        if q_a0 <= edge + overlap_mm or q_a0 - edge > end_gap_mm:
+                            continue
+                        value = q_a0 + overlap_mm
+                        target = value if target is None else max(target, value)
+                if target is None or abs(target - edge) < 1.0:
+                    continue
+                if at_end == 0:
+                    w['a0'] = target
+                else:
+                    w['a1'] = target
+                repaired += 1
+
+    for w in rects:
+        bb = meshes[w['idx']].setdefault('boundingBox', {})
+        mn, mx = bb.setdefault('min', {}), bb.setdefault('max', {})
+        if w['h']:
+            x0, y0, x1, y1 = w['a0'], w['c0'], w['a1'], w['c1']
+        else:
+            x0, y0, x1, y1 = w['c0'], w['a0'], w['c1'], w['a1']
+        mn['x'], mn['y'] = round(x0, 1), round(y0, 1)
+        mx['x'], mx['y'] = round(x1, 1), round(y1, 1)
+        mn.setdefault('z', 0)
+        mx.setdefault('z', 2800)
+    return meshes, repaired
+
+
 def add_hole(out, hid, a, b, z0, z1, thickness=0.16, diag=0, kind='opening'):
     dx, dy = b[0] - a[0], b[1] - a[1]
     length = math.hypot(dx, dy)
@@ -675,6 +753,7 @@ def convert(white, cad=None, title='户型结构数据', area_mode='computed',
     raw_wall_meshes = wall_meshes(cad)
     holes = build_holes(floor)
     meshes, opening_carriers = add_opening_carriers(raw_wall_meshes, holes)
+    meshes, closed_junctions = close_wall_junctions(meshes)
     furniture = build_furniture(floor, room_out) if with_furniture else []
 
     kj = {
@@ -699,6 +778,7 @@ def convert(white, cad=None, title='户型结构数据', area_mode='computed',
             'walls': len(meshes),
             'rawWallMeshes': len(raw_wall_meshes),
             'openingCarriers': opening_carriers,
+            'closedJunctions': closed_junctions,
             'holes': len(holes),
             'furniture': len(furniture),
             'source': {
