@@ -519,11 +519,13 @@ def _norm_deg(rad):
 def furniture_view_rotation(f, kind, length, width, angle, walls):
     """Return 3D Room yaw and exported X/Y dimensions.
 
-    3D Room's furniture kit uses local X = width/run and local Z = depth; beds are
-    modelled with width X, length Z and headboard on -Z.  The CAD/white tuple uses
-    X = long axis for every piece and its renderer rotates by -angle.  Beds and
-    back-to-wall cabinets therefore need an explicit final yaw instead of reusing
-    the raw CAD angle.
+    3D Room's furniture kit uses local X = width/run and local Z = depth. Cabinet
+    doors/drawers/controls face +Z and their backs are -Z; beds are modelled with
+    width X, length Z and headboard on -Z. The CAD/white tuple uses X = long axis
+    for every piece and its renderer rotates by -angle. Beds and back-to-wall
+    cabinets therefore need an explicit final yaw instead of reusing the raw CAD
+    angle. The GLB-specific models/index.json rot is a separate source-axis fix;
+    do not add a model 180 here to compensate for this world yaw.
     """
     ux, uz = math.cos(angle), math.sin(angle)
     vx, vz = -uz, ux
@@ -552,7 +554,10 @@ def furniture_view_rotation(f, kind, length, width, angle, walls):
     # viewer) goes to the nearer depth-side wall.  Only snap orientation when the
     # CAD rectangle is actually adjacent to a wall; island pieces keep CAD rotation.
     back_wall_kinds = {
+        # 柜类/有明确操作正面的电器：短轴背面贴墙，门和控制面板朝房间。
         'ward', 'shoe', 'shelf', 'tvcab', 'counter', 'vanity',
+        'fridge', 'washer',
+        # 沙发靠背贴墙，座面朝客厅；与柜类共用“背面法向 -> 局部 -Z”换算。
         'sofa', 'sectional', 'armchair',
     }
     if kind in back_wall_kinds and walls is not None:
